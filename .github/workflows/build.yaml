@@ -164,8 +164,15 @@ jobs:
             throw "Dependency manifest was not produced."
           }
           $manifestText = Get-Content -LiteralPath $depManifest -Raw
-          if ($manifestText -match "(?i)x86_64-v3|avx2") {
-            throw "An AVX2/x86_64-v3 dependency was selected; refusing to publish."
+          $selectedPackageLines = @(
+            $manifestText -split "\r?\n" |
+              Where-Object { $_ -match "^(libmpv|standalone mpv):" }
+          )
+          if ($selectedPackageLines.Count -ne 2) {
+            throw "The dependency manifest does not list both selected MPV packages."
+          }
+          if ($selectedPackageLines -match "(?i)(-v3|avx2|x86_64-v3)") {
+            throw "An AVX2/x86_64-v3 MPV package was selected; refusing to publish."
           }
           if ($manifestText -notmatch "generic x86-64") {
             throw "The dependency manifest does not confirm generic x86-64 MPV packages."
