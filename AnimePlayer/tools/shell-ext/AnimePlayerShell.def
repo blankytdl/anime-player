@@ -1,5 +1,0 @@
-LIBRARY AnimePlayerShell
-EXPORTS
-    DllGetActivationFactory PRIVATE
-    DllCanUnloadNow         PRIVATE
-    DllGetClassObject       PRIVATE
