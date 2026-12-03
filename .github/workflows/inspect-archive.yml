@@ -1,0 +1,58 @@
+name: Inspect committed Anime Player archive
+
+on:
+  push:
+    paths:
+      - ".github/workflows/inspect-archive.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Inspect archive and dependency manifests
+        shell: pwsh
+        run: |
+          $archive = Join-Path $PWD "anime-player-fixed.zip"
+          if (!(Test-Path -LiteralPath $archive)) {
+            throw "anime-player-fixed.zip was not found in the repository root."
+          }
+
+          $source = Join-Path $env:RUNNER_TEMP "anime-player-source"
+          Expand-Archive -LiteralPath $archive -DestinationPath $source -Force
+
+          Write-Host "=== SOURCE FILE TREE ==="
+          Get-ChildItem -LiteralPath $source -Recurse -File |
+            ForEach-Object { $_.FullName.Substring($source.Length + 1) } |
+            Sort-Object |
+            Select-Object -First 250
+
+          Write-Host "=== BUILD / DEPENDENCY MANIFESTS ==="
+          $patterns = @(
+            "package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock",
+            "requirements.txt", "requirements*.txt", "pyproject.toml", "Pipfile",
+            "CMakeLists.txt", "CMakePresets.json", "vcpkg.json", "conanfile.*",
+            "*.sln", "*.csproj", "*.vcxproj", "*.pro", "Cargo.toml",
+            "go.mod", "build.gradle", "settings.gradle", "pubspec.yaml",
+            "Makefile", "meson.build", "Dockerfile"
+          )
+
+          $matches = foreach ($pattern in $patterns) {
+            Get-ChildItem -LiteralPath $source -Recurse -File -Filter $pattern -ErrorAction SilentlyContinue
+          }
+
+          $matches = @($matches | Sort-Object FullName -Unique)
+          if ($matches.Count -eq 0) {
+            Write-Host "No common dependency manifest found."
+          } else {
+            foreach ($file in $matches) {
+              Write-Host ""
+              Write-Host ("--- " + $file.FullName.Substring($source.Length + 1) + " ---")
+              Get-Content -LiteralPath $file.FullName -TotalCount 250
+            }
+          }
