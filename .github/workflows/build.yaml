@@ -1,0 +1,233 @@
+name: Build AnimePlayer (CPU-safe Windows x64)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "anime-player-fixed.zip"
+      - ".github/workflows/build.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: animeplayer-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Extract and validate AnimePlayer source ZIP
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:GITHUB_WORKSPACE "anime-player-fixed.zip"
+          if (!(Test-Path -LiteralPath $archive -PathType Leaf)) {
+            throw "anime-player-fixed.zip is missing from the repository root."
+          }
+
+          $extract = Join-Path $env:RUNNER_TEMP "anime-player-source"
+          $projectTarget = Join-Path $env:GITHUB_WORKSPACE "AnimePlayer"
+
+          if (Test-Path -LiteralPath $extract) {
+            Remove-Item -LiteralPath $extract -Recurse -Force
+          }
+          if (Test-Path -LiteralPath $projectTarget) {
+            Remove-Item -LiteralPath $projectTarget -Recurse -Force
+          }
+
+          New-Item -ItemType Directory -Force -Path $extract | Out-Null
+          Expand-Archive -LiteralPath $archive -DestinationPath $extract -Force
+
+          $buildFiles = @(
+            Get-ChildItem -LiteralPath $extract -Filter "build.bat" -File -Recurse
+          )
+          if ($buildFiles.Count -ne 1) {
+            throw "Expected exactly one build.bat in anime-player-fixed.zip; found $($buildFiles.Count)."
+          }
+
+          $projectSource = $buildFiles[0].Directory.FullName
+          $requiredSourceFiles = @(
+            "src/MpvNet.Windows/MpvNet.Windows.csproj",
+            "src/MpvNet.sln",
+            "AnimeLibrary/AnimeLibrary.csproj",
+            "tools/ci/fetch-dependencies.ps1",
+            "tools/verify-config.ps1",
+            "tools/merge-config.ps1",
+            "portable_config/mpv.conf",
+            "portable_config/input.conf"
+          )
+
+          foreach ($relative in $requiredSourceFiles) {
+            $candidate = Join-Path $projectSource ($relative -replace "/", [IO.Path]::DirectorySeparatorChar)
+            if (!(Test-Path -LiteralPath $candidate -PathType Leaf)) {
+              throw "Required project file is missing from ZIP: $relative"
+            }
+          }
+
+          Copy-Item -LiteralPath $projectSource -Destination $projectTarget -Recurse -Force
+          "ANIMEPLAYER_ROOT=$projectTarget" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          Write-Host "Validated source project: $projectTarget"
+          Write-Host "Build number: $((Get-Content -LiteralPath (Join-Path $projectTarget 'BUILD.txt') -Raw).Trim())"
+
+      - name: Install 7-Zip if needed
+        shell: pwsh
+        run: |
+          if (Get-Command "7z.exe" -ErrorAction SilentlyContinue) {
+            Write-Host "7-Zip is already installed."
+            exit 0
+          }
+
+          if (!(Get-Command "choco.exe" -ErrorAction SilentlyContinue)) {
+            throw "7-Zip is missing and Chocolatey is unavailable."
+          }
+
+          choco install 7zip.install -y --no-progress
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not install 7-Zip."
+          }
+
+          $sevenZip = Join-Path $env:ProgramFiles "7-Zip/7z.exe"
+          if (!(Test-Path -LiteralPath $sevenZip)) {
+            $sevenZip = Join-Path ${env:ProgramFiles(x86)} "7-Zip/7z.exe"
+          }
+          if (!(Test-Path -LiteralPath $sevenZip)) {
+            throw "7z.exe was not found after installing 7-Zip."
+          }
+          "7Z_EXE=$sevenZip" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Download and verify runtime dependencies
+        shell: pwsh
+        run: |
+          Set-Location -LiteralPath $env:ANIMEPLAYER_ROOT
+          & ./tools/ci/fetch-dependencies.ps1
+          if ($LASTEXITCODE -ne 0) {
+            throw "Runtime dependency download or verification failed."
+          }
+
+      - name: Build portable Windows app
+        shell: pwsh
+        env:
+          CI: "1"
+          CONFIG_MODE: "PORTABLE"
+        run: |
+          Set-Location -LiteralPath $env:ANIMEPLAYER_ROOT
+          cmd.exe /d /c build.bat
+          if ($LASTEXITCODE -ne 0) {
+            throw "AnimePlayer build.bat failed with exit code $LASTEXITCODE."
+          }
+          if (!(Test-Path -LiteralPath "dist" -PathType Container)) {
+            throw "Build did not create the dist directory."
+          }
+
+      - name: Verify binaries, CPU-safe runtime and portable configuration
+        shell: pwsh
+        run: |
+          Set-Location -LiteralPath $env:ANIMEPLAYER_ROOT
+
+          $requiredOutputs = @(
+            "dist/mpvnet.exe",
+            "dist/AnimeLibrary.exe",
+            "dist/libmpv-2.dll",
+            "dist/ffmpeg.exe",
+            "dist/ffprobe.exe",
+            "dist/mpv-thumb/mpv.exe",
+            "dist/mpv-thumb/libmpv-2.dll",
+            "dist/portable_config/mpv.conf",
+            "dist/portable_config/input.conf",
+            "dist/portable_config/scripts/00-thumbfast-path.lua",
+            "dist/portable_config/scripts/ap-window-state.lua",
+            "dist/portable_config/scripts/uosc/main.lua"
+          )
+
+          foreach ($relative in $requiredOutputs) {
+            if (!(Test-Path -LiteralPath $relative -PathType Leaf)) {
+              throw "Required build output is missing: $relative"
+            }
+            Write-Host "[present] $relative"
+          }
+
+          $depManifest = ".ci-downloads/dependency-manifest.txt"
+          if (!(Test-Path -LiteralPath $depManifest -PathType Leaf)) {
+            throw "Dependency manifest was not produced."
+          }
+          $manifestText = Get-Content -LiteralPath $depManifest -Raw
+          if ($manifestText -match "(?i)x86_64-v3|avx2") {
+            throw "An AVX2/x86_64-v3 dependency was selected; refusing to publish."
+          }
+          if ($manifestText -notmatch "generic x86-64") {
+            throw "The dependency manifest does not confirm generic x86-64 MPV packages."
+          }
+
+          $thumbResolver = Get-Content -LiteralPath "dist/portable_config/scripts/00-thumbfast-path.lua" -Raw
+          if (!$thumbResolver.Contains("utils.readdir(directory, 'dirs')")) {
+            throw "thumbfast runtime resolver is missing its subfolder search."
+          }
+
+          $pinStateScript = Get-Content -LiteralPath "dist/portable_config/scripts/ap-window-state.lua" -Raw
+          if (!$pinStateScript.Contains("mp.observe_property")) {
+            throw "Window pin-state script does not observe ontop changes."
+          }
+          if (!$pinStateScript.Contains("mp.register_event('shutdown'")) {
+            throw "Window pin-state script does not save state on shutdown."
+          }
+
+          $thumbfastConf = "dist/portable_config/script-opts/thumbfast.conf"
+          if (Test-Path -LiteralPath $thumbfastConf) {
+            if (Select-String -LiteralPath $thumbfastConf -Pattern '^\s*mpv_path\s*=' -Quiet) {
+              throw "thumbfast.conf has a hardcoded mpv_path; build must remain relocatable."
+            }
+          }
+
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "tools/verify-config.ps1" -Cfg (Join-Path (Get-Location).Path "dist/portable_config")
+          if ($LASTEXITCODE -ne 0) {
+            throw "AnimePlayer portable configuration verification failed."
+          }
+
+          $mergeLogPath = "dist/config-merge.log"
+          if (Test-Path -LiteralPath $mergeLogPath) {
+            $mergeLog = Get-Content -LiteralPath $mergeLogPath -Raw
+            if ($mergeLog -match "(?im)^.*SKIPPED patch|^.*ERROR in section|^.*ERROR:") {
+              throw "The AnimePlayer configuration merge reported skipped patches or errors."
+            }
+            $summary = [regex]::Match($mergeLog, "uosc edits:\s+\d+\s+applied,\s+\d+\s+already there,\s+(\d+)\s+skipped")
+            if ($summary.Success -and [int]$summary.Groups[1].Value -ne 0) {
+              throw "The configuration merge skipped $($summary.Groups[1].Value) patch(es)."
+            }
+          }
+
+      - name: Package portable Windows x64 ZIP
+        shell: pwsh
+        run: |
+          Set-Location -LiteralPath $env:ANIMEPLAYER_ROOT
+          Copy-Item -LiteralPath ".ci-downloads/dependency-manifest.txt" -Destination "dist/dependency-manifest.txt" -Force
+
+          $output = Join-Path $env:GITHUB_WORKSPACE "AnimePlayer-windows-x64.zip"
+          if (Test-Path -LiteralPath $output) {
+            Remove-Item -LiteralPath $output -Force
+          }
+
+          Compress-Archive -Path "dist/*" -DestinationPath $output -CompressionLevel Optimal
+          if ((Get-Item -LiteralPath $output).Length -lt 1024) {
+            throw "Build artifact ZIP is unexpectedly small."
+          }
+
+      - name: Upload Windows build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnimePlayer-windows-x64
+          path: AnimePlayer-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 30
