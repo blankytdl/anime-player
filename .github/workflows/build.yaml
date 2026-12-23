@@ -130,6 +130,8 @@ jobs:
           CONFIG_MODE: "PORTABLE"
         run: |
           Set-Location -LiteralPath $env:ANIMEPLAYER_ROOT
+          Set-Content -LiteralPath "global.json" -Value '{ "sdk": { "version": "10.0.100", "rollForward": "latestFeature" } }' -Encoding utf8
+          Write-Host "Using pinned .NET SDK: $(dotnet --version)"
           cmd.exe /d /c build.bat
           if ($LASTEXITCODE -ne 0) {
             throw "AnimePlayer build.bat failed with exit code $LASTEXITCODE."
