@@ -1,0 +1,7 @@
+{
+ "id": "show-in-directory",
+ "file": "scripts/uosc/main.lua",
+ "marker": "[AnimePlayer: reveal file]",
+ "find": "utils.subprocess_detached({args = {'explorer', '/select,', state.path .. ' '}, cancellable = false})",
+ "replace": "mp.commandv('script-message', 'ap-show-in-explorer', state.path) -- [AnimePlayer: reveal file]"
+}
