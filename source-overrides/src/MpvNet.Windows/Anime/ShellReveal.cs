@@ -17,7 +17,7 @@ public static class ShellReveal
         try
         {
             string full = Path.GetFullPath(path.Replace('/', '\\'));
-            if (SHParseDisplayName(full, IntPtr.Zero, out IntPtr pidl, 0, out _) == 0)
+            if (SHParseDisplayName(full, IntPtr.Zero, out IntPtr pidl, 0, out uint attributes) == 0)
             {
                 try { SHOpenFolderAndSelectItems(pidl, 0, IntPtr.Zero, 0); }
                 finally { Marshal.FreeCoTaskMem(pidl); }
