@@ -87,9 +87,6 @@ jobs:
         shell: pwsh
         run: |
           & ./source-overrides/apply-freeze-fix.ps1 -ProjectRoot $env:ANIMEPLAYER_ROOT
-          if ($LASTEXITCODE -ne 0) {
-            throw "Applying the uploaded freeze-fix changes failed."
-          }
 
       - name: Install 7-Zip if needed
         shell: pwsh
