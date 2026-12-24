@@ -127,7 +127,7 @@ if ($thumbfast.Contains($oldSettings)) {
     throw 'Unexpected thumbfast options: could not find the build-37 prefetch setting.'
 }
 
-$oldPlanPattern = '(?m)^    -- a power of two, so every level of the coarse-to-fine order is evenly spread over the whole video\r?\n    local want_n = clampn\(math\.floor\(dur / 20\), 8, math\.max\(8, opts\.prefetch_max\)\)
+$oldPlanPattern = '(?m)^    -- a power of two,.*\r?\n    local want_n = clampn\(math\.floor\(dur / 20\), 8, math\.max\(8, opts\.prefetch_max\)\)$'
 
 $newPlan = @'
     -- the number of frames follows the length of the video (prefetch_max is the ceiling)
