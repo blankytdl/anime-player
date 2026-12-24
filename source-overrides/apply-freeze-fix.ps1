@@ -111,3 +111,85 @@ mp.register_script_message('ap-show-in-explorer', show_in_explorer)
 
 [System.IO.File]::WriteAllText($queuePath, $queue, [System.Text.UTF8Encoding]::new($false))
 Write-Host '[patched] Playlist Explorer reveal handler'
+
+# Apply the uploaded seek-preview startup tuning without replacing the existing freeze/watchdog fixes.
+$thumbfastPath = Join-Path $ProjectRoot 'portable_config/scripts-extra/thumbfast.lua'
+if (!(Test-Path -LiteralPath $thumbfastPath -PathType Leaf)) {
+    throw "Seek-preview script not found: $thumbfastPath"
+}
+$thumbfast = [System.IO.File]::ReadAllText($thumbfastPath).Replace("`r`n", "`n").Replace("`r", "`n")
+
+$oldSettings = 'local opts = { max_height = 200, max_width = 200, overlay_id = 42, network = false, interval = 0, background = false, refine_delay = 0.2, job_timeout = 3, exact_timeout = 8, prefetch = true, prefetch_max = 64, prefetch_delay = 2 }'
+$newSettings = 'local opts = { max_height = 200, max_width = 200, overlay_id = 42, network = false, interval = 0, background = false, refine_delay = 0.2, job_timeout = 3, exact_timeout = 8, prefetch = true, prefetch_max = 48, prefetch_delay = 2 }'
+if ($thumbfast.Contains($oldSettings)) {
+    $thumbfast = $thumbfast.Replace($oldSettings, $newSettings)
+} elseif (!$thumbfast.Contains($newSettings)) {
+    throw 'Unexpected thumbfast options: could not find the build-37 prefetch setting.'
+}
+
+$oldPlanPattern = '(?m)^    -- a power of two, so every level of the coarse-to-fine order is evenly spread over the whole video\r?\n    local want_n = clampn\(math\.floor\(dur / 20\), 8, math\.max\(8, opts\.prefetch_max\)\)
+
+$newPlan = @'
+    -- the number of frames follows the length of the video (prefetch_max is the ceiling)
+    local auto = dur < 120 and 8 or dur < 600 and 16 or dur < 2100 and 32 or dur < 4500 and 40 or 48
+    local want_n = math.min(auto, math.max(8, opts.prefetch_max))
+'@
+$updated = [regex]::Replace($thumbfast, $oldPlanPattern, $newPlan, 1)
+if ($updated -ne $thumbfast) {
+    $thumbfast = $updated
+} elseif (!$thumbfast.Contains($newPlan)) {
+    throw 'Unexpected thumbfast prefetch plan; refusing a partial patch.'
+}
+
+$oldGridPattern = '(?s)    while \(size \* 2 <= want_n\) do size = size \* 2; bits = bits \+ 1 end\r?\n    for k = 0, size - 1 do\r?\n        local r, v = 0, k\r?\n        for _ = 1, bits do r = r \* 2 \+ \(v % 2\); v = math\.floor\(v / 2\) end[^\r\n]*\r?\n        bg\.list\[#bg\.list \+ 1\] = math\.min\(\(r \+ 0\.5\) \* dur / size, dur - 1\)\r?\n    end'
+$newGrid = @'
+    while size < want_n do size = size * 2; bits = bits + 1 end
+    for k = 0, size - 1 do
+        local r, v = 0, k
+        for _ = 1, bits do r = r * 2 + (v % 2); v = math.floor(v / 2) end      -- bit reversal = coarse-to-fine order
+        if r < want_n then bg.list[#bg.list + 1] = math.min((r + 0.5) * dur / want_n, dur - 1) end
+    end
+'@
+$updated = [regex]::Replace($thumbfast, $oldGridPattern, $newGrid, 1)
+if ($updated -ne $thumbfast) {
+    $thumbfast = $updated
+} elseif (!$thumbfast.Contains($newGrid)) {
+    throw 'Unexpected thumbfast frame-grid code; refusing a partial patch.'
+}
+
+$oldReset = '    clear_overlay(); forget_files(); tw, th = 0, 0'
+$newReset = $oldReset + [char]10 + '    bg.list, bg.i = {}, 1'
+if ($thumbfast.Contains($oldReset)) {
+    $thumbfast = $thumbfast.Replace($oldReset, $newReset)
+} elseif (!$thumbfast.Contains('bg.list, bg.i = {}, 1')) {
+    throw 'Could not locate thumbfast file-change cleanup.'
+}
+[System.IO.File]::WriteAllText($thumbfastPath, $thumbfast, [System.Text.UTF8Encoding]::new($false))
+Write-Host '[patched] Seek-preview startup prefetch (48-frame ceiling)'
+
+$thumbConfPath = Join-Path $ProjectRoot 'portable_config/script-opts/thumbfast.conf'
+$thumbConf = @'
+# Seek-bar preview settings. mpv_path is filled in by build.bat / 00-thumbfast-path.lua.
+# Needs a STANDALONE mpv.exe (see mpv-exe/PUT_MPV_EXE_HERE.txt) - mpv.net only embeds libmpv.
+spawn_first=yes
+network=no
+hwdec=no
+
+# build 37: background prefetch of a coarse frame grid (hovering shows the nearest frame instantly). prefetch=no switches it off.
+prefetch=yes
+# ceiling only: the player picks 8-48 frames from the length of the video
+prefetch_max=48
+prefetch_delay=2
+'@
+[System.IO.File]::WriteAllText($thumbConfPath, $thumbConf + [char]10, [System.Text.UTF8Encoding]::new($false))
+
+$resumeConfPath = Join-Path $ProjectRoot 'portable_config/script-opts/ap-resume.conf'
+$resumeConf = [System.IO.File]::ReadAllText($resumeConfPath)
+if (!$resumeConf.Contains('interval=30')) {
+    if (!$resumeConf.Contains('auto_resume=yes')) {
+        throw 'Could not locate ap-resume.conf auto_resume setting.'
+    }
+    $resumeConf = $resumeConf.Replace('auto_resume=yes', ('auto_resume=yes' + [Environment]::NewLine + [Environment]::NewLine + '# seconds between saves of the playback position (higher = fewer disk writes)' + [Environment]::NewLine + 'interval=30'))
+    [System.IO.File]::WriteAllText($resumeConfPath, $resumeConf, [System.Text.UTF8Encoding]::new($false))
+}
+Write-Host '[patched] Preview and resume configuration'
